@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 	"os"
-    "strconv"
+	"strconv"
+	"time"
 
 	pb "github.com/jacobmejdal/Mandatory5/proto"
 
@@ -16,21 +16,8 @@ import (
 
 func main() {
 
-	conn, err := grpc.NewClient(
-		"localhost:50051",
-		grpc.WithTransportCredentials(
-			insecure.NewCredentials(),
-		),
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer conn.Close()
-
-	client := pb.NewAuctionClient(conn)
-
 	if len(os.Args) < 3 {
-    log.Fatal("usage: go run client.go <bidder> <amount>")
+		log.Fatal("usage: go run client.go <bidder> <amount>")
 	}
 
 	bidder, err := strconv.Atoi(os.Args[1])
@@ -44,41 +31,58 @@ func main() {
 	}
 
 	fmt.Printf(
-    "Submitting bid: bidder=%d amount=%d\n",
-    bidder,
-    amount,
+		"Submitting bid: bidder=%d amount=%d\n",
+		bidder,
+		amount,
 	)
 
-	// Place bid
-	bidReply, err := client.Bid(
-		context.Background(),
-		&pb.BidRequest{
-			Bidder: int32(bidder),
-			Amount: int32(amount),
-			Id:     time.Now().UnixNano(),
-		},
-	)
+	// Begge servere. Primary først.
+	addrs := []string{"localhost:50051", "localhost:50052"}
 
-	if err != nil {
-		log.Fatal(err)
+	// Id'et laves én gang, så et gentaget bud har samme id.
+	req := &pb.BidRequest{
+		Bidder: int32(bidder),
+		Amount: int32(amount),
+		Id:     time.Now().UnixNano(),
 	}
 
-	fmt.Println("Bid outcome:", bidReply.Outcome)
+	for _, addr := range addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			log.Printf("could not connect to %s: %v", addr, err)
+			continue
+		}
+		client := pb.NewAuctionClient(conn)
 
-	// Query auction status
-	result, err := client.Result(
-		context.Background(),
-		&pb.ResultRequest{},
-	)
+		// Place bid
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		bidReply, err := client.Bid(ctx, req)
+		cancel()
+		if err != nil {
+			log.Printf("server %s did not respond, trying next: %v", addr, err)
+			conn.Close()
+			continue
+		}
 
-	if err != nil {
-		log.Fatal(err)
+		fmt.Println("Bid outcome:", bidReply.Outcome)
+
+		// Query auction status
+		result, err := client.Result(
+			context.Background(),
+			&pb.ResultRequest{},
+		)
+
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Printf(
+			"Highest bidder: %d\nHighest bid: %d\nAuction over: %t\n",
+			result.HighestBidder,
+			result.Amount,
+			result.AuctionOver)
+
+		return
 	}
-
-	fmt.Printf(
-		"Highest bidder: %d\nHighest bid: %d\nAuction over: %t\n",
-		result.HighestBidder,
-		result.Amount,
-		result.AuctionOver,
-	)
+	log.Fatal("no server responded")
 }
